@@ -74,6 +74,13 @@
     </div>
     <p class="hint">Get a token from the <a href="https://developers.pinterest.com/apps/" target="_blank" rel="noopener">Pinterest developer console</a> (your own app → generate access token, scopes: <code>boards:read</code>, <code>pins:read</code>, <code>pins:write</code>). It is stored only in this browser (localStorage) — never sent anywhere except Pinterest.</p>
     <div id="tokenStatus" class="muted-small"></div>
+    <label for="proxy">API proxy URL <span class="opt">(recommended — fixes CORS)</span></label>
+    <div class="tokenrow">
+      <div><input id="proxy" type="url" placeholder="https://your-worker.workers.dev"></div>
+      <button id="saveProxy" class="secondary">Save</button>
+    </div>
+    <p class="hint">Pinterest's API blocks direct browser calls (CORS), so "Load boards" and "Publish" will fail without a proxy. Deploy the free <code>worker.js</code> in this repo to Cloudflare Workers and paste its URL here. See the <a href="https://github.com/michaelfba888-hash/dailypicks#readme" target="_blank" rel="noopener">README</a> for step-by-step setup. Leave empty to call Pinterest directly (may not work).</p>
+    <div id="proxyStatus" class="muted-small"></div>
   </div>
   <div class="card">
     <h2>2 · Choose a board</h2>
@@ -117,7 +124,7 @@
 <script>
 (function () {
   "use strict";
-  var API = "https://api.pinterest.com/v5";
+  var DIRECT_API = "https://api.pinterest.com/v5";
   var $ = function (id) { return document.getElementById(id); };
   var tokenInput = $("token");
   var savedToken = localStorage.getItem("pin_token") || "";
@@ -129,13 +136,28 @@
     if (!t) { localStorage.removeItem("pin_token"); setTokenStatus(false); toast("info", "Token cleared."); return; }
     localStorage.setItem("pin_token", t); setTokenStatus(true); toast("ok", "Token saved.");
   });
+  // Proxy: if set, requests are routed through it (e.g. a Cloudflare Worker) to
+  // avoid Pinterest's CORS block. The proxy is expected to forward /v5/... paths.
+  var proxyInput = $("proxy");
+  var savedProxy = localStorage.getItem("pin_proxy") || "";
+  if (savedProxy) { proxyInput.value = savedProxy; setProxyStatus(true); }
+  function setProxyStatus(saved) { $("proxyStatus").textContent = saved ? "✓ Using proxy for API calls." : ""; }
+  function apiBase() {
+    var p = proxyInput.value.trim().replace(/\/+$/, "");
+    return p ? p + "/v5" : DIRECT_API;
+  }
+  $("saveProxy").addEventListener("click", function () {
+    var p = proxyInput.value.trim();
+    if (!p) { localStorage.removeItem("pin_proxy"); setProxyStatus(false); toast("info", "Proxy cleared — calling Pinterest directly."); return; }
+    localStorage.setItem("pin_proxy", p); setProxyStatus(true); toast("ok", "Proxy saved.");
+  });
   function toast(kind, msg) { var s = $("status"); s.className = "status show " + kind; s.textContent = msg; }
   function clearToast() { $("status").className = "status"; }
   $("loadBoards").addEventListener("click", function () {
     var t = getToken();
     if (!t) { toast("err", "Enter your access token first (step 1)."); return; }
     toast("info", "Loading boards…");
-    fetch(API + "/boards?page_size=100", { headers: { "Authorization": "Bearer " + t } })
+    fetch(apiBase() + "/boards?page_size=100", { headers: { "Authorization": "Bearer " + t } })
     .then(parse)
     .then(function (data) {
       var sel = $("board"); sel.innerHTML = '<option value="">— select a board —</option>';
@@ -179,7 +201,7 @@
     var built = buildPayload();
     if (built.error) { toast("err", built.error); return; }
     var btn = $("publish"); btn.disabled = true; toast("info", "Publishing…");
-    fetch(API + "/pins", { method: "POST", headers: { "Authorization": "Bearer " + t, "Content-Type": "application/json" }, body: JSON.stringify(built.payload) })
+    fetch(apiBase() + "/pins", { method: "POST", headers: { "Authorization": "Bearer " + t, "Content-Type": "application/json" }, body: JSON.stringify(built.payload) })
     .then(parse)
     .then(function (data) { var id = data && data.id ? data.id : "(unknown id)"; toast("ok", "✓ Pin published! ID: " + id); btn.disabled = false; })
     .catch(function (e) { toast("err", apiError("Publish failed", e)); btn.disabled = false; });
@@ -193,7 +215,10 @@
   }
   function apiError(prefix, e) {
     if (e && e.message && /Failed to fetch|NetworkError|Load failed/i.test(e.message)) {
-      return prefix + ": network/CORS blocked.\n" + "The Pinterest API may not allow direct browser calls. If this keeps happening, the requests need to go through a small local proxy or a serverless function.";
+      var extra = proxyInput.value.trim()
+        ? "\nCheck that your proxy URL is correct and the Worker is deployed."
+        : "\nThis is the CORS block: Pinterest's API can't be called directly from a browser. Set up the proxy (step 1) — deploy worker.js to Cloudflare and paste its URL. See the README.";
+      return prefix + ": network/CORS blocked." + extra;
     }
     var s = e && e.status ? " (HTTP " + e.status + ")" : "";
     return prefix + s + ": " + (e && e.message ? e.message : "unknown error");
